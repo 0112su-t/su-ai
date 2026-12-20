@@ -4477,7 +4477,6 @@ function memoryDigest(cid, forChat){
   if(myMoments.length) out+=`\n【用户最近发的朋友圈】${myMoments.map(m=>m.text?m.text.slice(0,60):"[图片]").join(" / ")}`;
   const myLetters=DB.letters.filter(l=>l.from==="me"&&l.to===cid).slice(-2);
   if(myLetters.length) out+=`\n【用户写给你的信】${myLetters.map(l=>l.text.slice(0,80)).join(" / ")}`;
-  if(DB.pendingMention[cid]) out+=`\n【重要：用户在你的悄悄话下面评论了：「${DB.pendingMention[cid]}」，你要在这次聊天里自然地主动提起这件事】`;
   const annis=DB.anniversaries.map(a=>{const d=annivNextDays(a);return `${a.name}（${d===0?"就是今天":"还有"+d+"天"}）`;});
   if(annis.length) out+=`\n【纪念日】${annis.join("，")}。如果某个纪念日就在今天，聊天时你要记得主动提起。`;
   return out;
@@ -4919,6 +4918,7 @@ function alreadySaid(cid, text, n=8){
   const log=(DB.chats[cid]||[]).filter(m=>m.who==="his" && m.text);
   return log.slice(-n).some(m=>norm(m.text)===key);
 }
+const pendingMentionClaims = new Map();
 async function aiReply(cid, extra){
   if(!apiReady()){
     toast("先去「设置」配置 API 并检测通过");
@@ -4928,16 +4928,27 @@ async function aiReply(cid, extra){
   const sub=$("chatHeadSub");
   if(curChat===cid) sub.textContent="正在输入...";
   await sleep(rand(700,1800));
+  let pendingClaim=null;
+  let delivered=false;
   try{
-    const sys=buildSys(cid, (extra||"")+rpDigestForChat(cid), true, "wechat")+`\n【输出要求】直接输出你要发的消息，1到2句，每句一行（每行会变成一条单独的气泡）。一次只说一点，说完就停，不要长篇解释。句子里需要停顿的地方用空格代替逗号。不要输出任何其他内容。只接用户当前最新的话题，绝对不要重新提起已经聊完/已经过去的旧话题。\n【格式硬约束】你发的是聊天文字，不是剧本或旁白：绝对禁止使用括号、中括号、书名号、表情描述动作神态（例如（咬唇）、【偷笑】、[歪头] 这种一律不许出现），只输出纯对话内容。\n【去重硬约束】绝对不要重复你最近已经说过的句子、开头或具体表达，每一句都必须是新鲜的回应。`;
+    // 只有不带 extra 的普通聊天回复可以领取；已被其他请求领取时不能重复领取
+    if(!extra && DB.pendingMention && DB.pendingMention[cid] && !pendingMentionClaims.has(cid)){
+      pendingClaim=DB.pendingMention[cid];
+      pendingMentionClaims.set(cid,pendingClaim);
+    }
+    let sys=buildSys(cid, (extra||"")+rpDigestForChat(cid), true, "wechat")+`\n【输出要求】直接输出你要发的消息，1到2句，每句一行（每行会变成一条单独的气泡）。一次只说一点，说完就停，不要长篇解释。句子里需要停顿的地方用空格代替逗号。不要输出任何其他内容。只接用户当前最新的话题，绝对不要重新提起已经聊完/已经过去的旧话题。\n【格式硬约束】你发的是聊天文字，不是剧本或旁白：绝对禁止使用括号、中括号、书名号、表情描述动作神态（例如（咬唇）、【偷笑】、[歪头]这种一律不许出现），只输出纯对话内容。\n【去重硬约束】绝对不要重复你最近已经说过的句子、开头或具体表达，每一句都必须是新鲜的回应。`;
+    // 只给本轮领取到提醒的普通回复，并且只注入这一次
+    if(pendingClaim){
+      sys+=`\n【本轮唯一可以主动带出的话题】用户在你的悄悄话下面评论了：「${pendingClaim}」。这是本轮“只接最新话题”规则的唯一例外：本次回复可以自然主动地提起这一件事一次，不要反复追问，也不要声称用户又评论了什么。`;
+    }
     const r=await callLLM([{role:"system",content:sys},...chatCtx(cid)],{maxTokens:260});
-    delete DB.pendingMention[cid];
     const lines=r.split("\n").map(s=>suLine(s)).filter(Boolean).slice(0,2);
     for(const line of lines){
       if(alreadySaid(cid, line)) continue; // 和他最近说过的完全重复就跳过，避免原地打转
       if(curChat===cid) sub.textContent="正在输入...";
       await sleep(rand(600,1500));
       pushMsg(cid,{who:"his",kind:"text",text:line});
+      delivered=true;
       if(curChat!==cid || !$("appChat").classList.contains("open")){
         notify(cid,line,()=>{ renderWxList(); openChat(cid); });
       }
@@ -4947,12 +4958,19 @@ async function aiReply(cid, extra){
     if(curChat===cid) sub.textContent="";
     pushMsg(cid,{who:"his",kind:"text",text:"信号不太好，等一下再找我"});
   }
+  // 至少一条有效回复真正写入聊天后，才消费当时领取的那一条
+  if(pendingClaim && delivered && DB.pendingMention && DB.pendingMention[cid]===pendingClaim){
+    delete DB.pendingMention[cid];
+    save();
+  }
+  // 释放本次领取；失败时提醒仍留在 DB.pendingMention 中，下次可重新领取
+  if(pendingClaim && pendingMentionClaims.get(cid)===pendingClaim){
+    pendingMentionClaims.delete(cid);
+  }
   aiTyping=false;
   if(curChat===cid) sub.textContent=lifeLine(cid);
   DB.lastChatActive=now(); save();
-}
-
-/* ---- 发送 ---- */
+}/* ---- 发送 ---- */
 const CALL_TRIGGER=/给我打电话|打给我|打电话给我|给我打|打过来|给我视频|视频通话|语音通话|打视频|视频一下|那你打吧|那你打过来|你打过来/i;
 const CHECK_TRIGGER=/查你手机|看你手机|手机给我看|翻你手机|你在跟谁聊|你是不是外面有人|外面有人/i;
 const JEALOUS_STRONG=/(聚会|出去玩|一起出去|一起吃饭|一起玩|男生|女生|前任|约会|喝酒)/;
