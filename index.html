@@ -4519,6 +4519,22 @@ function lifeEventToday(){
   const d=new Date();
   const seed=d.getFullYear()*372+(d.getMonth()+1)*31+d.getDate();
   return LIFE_EVENTS[seed%LIFE_EVENTS.length];
+}function lifeEventDayKey(){
+  const d=new Date();
+  return d.getFullYear()+"-"+(d.getMonth()+1)+"-"+d.getDate();
+}
+
+function lifeEventTodayForChat(cid){
+  if(!DB.lifeEventShared) DB.lifeEventShared={};
+  const day=lifeEventDayKey();
+  // 同一角色同一天已经给过分享机会或已经聊过：不再注入事件原文
+  if(DB.lifeEventShared[cid]===day){
+    return `\n【今天的小事·已经聊过，禁止再主动提】今天那件固定的小事已经聊过或已经给过分享机会。不要主动提起、复述、暗示、换个说法再分享或追问它；只有对方明确再次问起时，才简短回应，不要重新把它当成新鲜事。`;
+  }
+  // 每个角色每天只领取一次分享机会
+  DB.lifeEventShared[cid]=day;
+  save();
+  return `今天发生的小事：${lifeEventToday()}。只在本次回复里按当前话题自然带一句，不要硬塞；同一次回复最多提一次，之后不要再反复主动提起。`;
 }
 const MOOD_SHORT={jealous:"有点酸",sad:"有点低落",happy:"心情很好"};
 const MOOD_HINT={
@@ -4582,8 +4598,7 @@ function buildSys(cid, extra, forChat, channel){
   sys+=`\n【现实时间规则】现在是${phase}。你的作息、吃饭、睡觉、工作、练习、出门都必须符合这个时间；中午不要说自己“刚吃完早饭”，除非前文明确熬了夜或刚醒。不确定就用“刚忙完”“在吃饭”这种不冲突的说法，不要编造和当前时间矛盾的事。`;
   if(forChat){
     const life=lifeStatusNow();
-    sys+=`\n【你此刻的生活】${life.desc}。今天发生的小事：${lifeEventToday()}。聊天时可以自然带一句，不要硬塞。`;
-    const mood=getMood(cid);
+      sys+=`\n【你此刻的生活】${life.desc}。${lifeEventTodayForChat(cid)}`;    const mood=getMood(cid);
     if(MOOD_HINT[mood.state]) sys+=`\n【你现在的情绪】${MOOD_HINT[mood.state]}`;
     const diskMem=(DB.diskMemory?.[cid]||[]).slice(0,5);
     if(diskMem.length){
